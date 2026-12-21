@@ -29,7 +29,8 @@ class Javel {
         return `<h${level}>${text}</h${level}>`;
       })
       // 段落（見出し以外の連続テキストを <p>...</p> 化し、内部の単一改行を <br> に。段落間改行があれば末尾に。）
-      .replace(/(?!<h[1-6]>)([\s\S]*?)(\n{2,}|$)/g, (_, block, lines) => {
+//      .replace(/(?!<h[1-6]>)([\s\S]*?)(\n{2,}|$)/g, (_, block, lines) => {
+      .replace(/^(?!<h[1-6]>|<br>)([\s\S]+?)(\n{2,}|$)/gm, (_, block, lines) => {
         const inner = block.trim().replace(/\n/g, '<br>');
         const pbr = this.#o.pbr && 2 < lines.length ? '<br>'.repeat(lines.length - 2) : '';
         return `<p>${inner}</p>${pbr}`;

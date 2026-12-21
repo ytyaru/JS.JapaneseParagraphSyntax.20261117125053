@@ -1,0 +1,13 @@
+:root{
+    --font-size: 16px;
+}
+p {margin:0; padding:0; font-size:calc(var(--font-size))}
+p + p {block-start:1em;}
+em {
+    font-style: normal;
+    text-emphasis: filled dot;
+    text-emphasis-position: over right; /* 縦書き: right / 横書き: over */
+    -webkit-text-emphasis: filled dot;
+    -webkit-text-emphasis-position: over right;
+}
+
