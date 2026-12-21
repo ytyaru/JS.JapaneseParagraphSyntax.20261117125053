@@ -9,11 +9,12 @@ class Javel {
   #o;
 
   constructor(opt = {}) {
-    this.#o = { ...Javel.defaultOptions, ...opt };
+    this.#o = Object.freeze({ ...Javel.defaultOptions, ...opt });
     if ('boolean' !== typeof this.#o?.pbr) {
       throw new Error('pbr');
     }
   }
+  get () {return this.#o}
 
   parse(s) {
     if ('string' !== typeof s) {
