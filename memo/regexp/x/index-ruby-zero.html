@@ -1,0 +1,22 @@
+<style>
+.honbun {
+  font-size: 16px;
+  /* 行送りを固定値（例: 28px = 文字16px + 行間12px）で厳密に指定 */
+  line-height: 28px;
+}
+
+ruby {
+  /* ルビ自体のline-heightを0にすることで、親行の行間（12px）の中にルビを押し込み、行送りを広げさせない */
+  line-height: 0;
+  ruby-position: over; /* 縦書きなら右、横書きなら上 */
+}
+
+rt {
+  font-size: 8px; /* 親文字の半分（0.5em） */
+  line-height: 1;
+}
+</style>
+<p>ああ<ruby>漢字<rt>かんじ</rt></ruby>よ永遠に。</p>
+<p>ああ漢字よ永遠に。</p>
+<p>ああ<ruby>漢字<rt>かんじ</rt></ruby>よ永遠に。</p>
+<p>ああ漢字よ永遠に。</p>

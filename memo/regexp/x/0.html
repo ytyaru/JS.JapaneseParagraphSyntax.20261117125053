@@ -1,0 +1,27 @@
+<style>
+.honbun {
+  font-size: 16px;
+  line-height: 28px; /* 16px + 行間12px */
+  margin: 0;
+}
+ruby {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column-reverse;
+  vertical-align: bottom;
+}
+rt {
+  position: absolute;
+  bottom: 100%; /* 横書きの場合は親文字の真上、縦書き(writing-mode: vertical-rl)の場合は右側に配置 */
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 8px;
+  line-height: 1;
+  white-space: nowrap;
+}
+</style>
+<p class="honbun">ああ<ruby>漢字<rt>かんじ</rt></ruby>よ永遠に。</p>
+<p class="honbun">ああ漢字よ永遠に。</p>
+<p class="honbun">ああ<ruby>漢字<rt>かんじ</rt></ruby>よ永遠に。</p>
+<p class="honbun">ああ漢字よ永遠に。</p>
+
