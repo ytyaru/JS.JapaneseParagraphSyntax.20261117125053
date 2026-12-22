@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>等幅日本語組版プロトタイプ</title>
+<style>
+  body { font-family: sans-serif; background: #222; color: #eee; margin: 0; padding: 16px; display: flex; gap: 16px; height: 100vh; box-sizing: border-box; }
+  #controls { width: 360px; display: flex; flex-direction: column; gap: 10px; }
+  textarea { flex: 1; background: #111; color: #fff; border: 1px solid #555; padding: 8px; font-family: monospace; font-size: 13px; line-height: 1.5; resize: none; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button, select { padding: 6px 12px; background: #444; color: #fff; border: 1px solid #666; cursor: pointer; }
+  button:hover { background: #555; }
+  #viewer { flex: 1; background: #333; display: flex; justify-content: center; align-items: center; overflow: auto; position: relative; }
+  canvas { background: #fdfbf7; box-shadow: 0 4px 20px rgba(0,0,0,0.6); }
+</style>
+</head>
+<body>
+
+<div id="controls">
+  <div class="row">
+    <button id="toggleDir">縦書き / 横書き 切替</button>
+    <select id="fontFamily">
+      <option value="'BIZ UDMincho', '游明朝', serif">BIZ UD明朝</option>
+      <option value="'BIZ UDGothic', '游ゴシック', sans-serif">BIZ UDゴシック</option>
+    </select>
+  </div>
+  <div class="row">
+    <button id="prevPage">◀ 前ページ</button>
+    <span id="pageInfo">1 / 1</span>
+    <button id="nextPage">次ページ ▶</button>
+    <label><input type="checkbox" id="showGrid" checked> グリッド補助線</label>
+  </div>
+  <textarea id="sourceText"># 第一章　組版の検証
+これは等幅フォント（BIZ UD）を前提とした日本語組版エンジンの検証用テキストです。行間は1.75emで固定されており、ルビや《《傍点》》がある行とない行でベースラインの周期が一切狂わないことを確認します。
+句読点のぶら下がりテスト。行末に読点や句点が来た場合、基本版面の外側にぶら下がって描画されます、このように。半角英数字ABCや123が混在すると0.5em単位のズレが生じますが、残り0.5emの状態で全角句読点が来ると、インク部分だけが版面内に収まり、後ろの余白0.5emがはみ出します。
+連続ルビのテスト：«超ちょう»«超ちょう»«奉上候たてまつりあげそうろう»のように親文字より長いルビが連続しても、0.5em単位の補正幅によってルビ同士が重なりません。
+熟語ルビとモノルビのテスト：«山田やまだ»と«山田｜太郎やまだ｜たろう»、さらにグループルビの«YAMADA｜やまだ»です。熟語ルビは行末で泣き別れず、塊ごと次の行へ送られます。
+縦中横のテスト：第12話や2026年など、半角数字2桁が連続した箇所は縦書き時に自動的に1emの合字として横並びに描画されます。ただし3桁の123や1桁の5はそのままです。
+# 第二章　改ページ見出し
+見出し行（# で始まる行）は必ず新しいページの先頭に配置され、3行分の高さと2倍のフォントサイズで描画されます。これによりページのグリッド周期を維持します。</textarea>
+</div>
+
+<div id="viewer">
+  <canvas id="canvas"></canvas>
+</div>
+
+<script>
+const CONFIG = {
+  fontSize: 20,          // 1em = 20px
+  lineHeightRatio: 1.75, // 行送り 1.75em
+  charsPerLine: 20,      // 1行の基本字数 20em
+  linesPerPage: 16,      // 1ページの行数
+  margin: 40             // 周囲余白（ぶら下がり領域含む）
+};
+
+let state = {
+  isVertical: true,
+  fontFamily: "'BIZ UDMincho', '游明朝', serif",
+  currentPage: 0,
+  pages: [],
+  showGrid: true
+};
+
+const isKanji = (ch) => /[\u4E00-\u9FFF\u3400-\u4DBF々〆ヵヶ]/.test(ch);
+const isPunctuation = (ch) => ch === '、' || ch === '。';
+const isHalfWidth = (ch) => /^[\x20-\x7E]$/.test(ch);
+
+// 1. テキスト幅（em）計算：0.5em単位に切り上げ
+function calcEmWidth(str) {
+  let w = 0;
+  for (const ch of str) w += isHalfWidth(ch) ? 0.5 : 1.0;
+  return w;
+}
+function ceilHalfEm(val) {
+  return Math.ceil(val * 2) / 2;
+}
+
+// 2. 第1工程：原稿テキストを「分割不能な最小トークン」に分解
+function tokenizeParagraph(text) {
+  const tokens = [];
+  let i = 0;
+
+  while (i < text.length) {
+    // ルビ構文 «...»
+    if (text[i] === '«') {
+      const end = text.indexOf('»', i + 1);
+      if (end !== -1) {
+        const content = text.slice(i + 1, end);
+        tokens.push(...parseRubyTokens(content));
+        i = end + 1;
+        continue;
+      }
+    }
+    // 傍点構文 《《...》》
+    if (text.startsWith('《《', i)) {
+      const end = text.indexOf('》》', i + 2);
+      if (end !== -1) {
+        const content = text.slice(i + 2, end);
+        for (const ch of content) {
+          tokens.push({ type: 'bouten', text: ch, width: isHalfWidth(ch) ? 0.5 : 1.0 });
+        }
+        i = end + 2;
+        continue;
+      }
+    }
+    // 縦中横（半角数字2桁連続：前後が数字でない場合）
+    if (/[0-9]/.test(text[i]) && /[0-9]/.test(text[i + 1] || '') && !/[0-9]/.test(text[i + 2] || '')) {
+      tokens.push({ type: 'tcy', text: text.slice(i, i + 2), width: 1.0 });
+      i += 2;
+      continue;
+    }
+    // 通常文字
+    const ch = text[i];
+    tokens.push({
+      type: 'text',
+      text: ch,
+      width: isHalfWidth(ch) ? 0.5 : 1.0,
+      isPunct: isPunctuation(ch)
+    });
+    i++;
+  }
+  return tokens;
+}
+
+// ルビ構文のパース（モノ・熟語・グループ）
+function parseRubyTokens(content) {
+  const firstPipe = content.indexOf('｜');
+  // パイプなし → 親文字がすべて漢字のモノルビとみなす
+  if (firstPipe === -1) {
+    // 親文字（漢字部分）とルビ（非漢字部分）の境界を探す
+    let splitIdx = 0;
+    while (splitIdx < content.length && isKanji(content[splitIdx])) splitIdx++;
+    const rbAll = content.slice(0, splitIdx);
+    const rtAll = content.slice(splitIdx);
+    // 親1文字ずつに均等配分（簡易モノルビ分割）
+    const res = [];
+    const perLen = Math.ceil(rtAll.length / Math.max(1, rbAll.length));
+    for (let k = 0; k < rbAll.length; k++) {
+      const rb = rbAll[k];
+      const rt = rtAll.slice(k * perLen, (k + 1) * perLen);
+      res.push(makeRubyToken(rb, rt));
+    }
+    return res;
+  }
+
+  // パイプあり：最初のパイプの直後が漢字なら「熟語ルビ」、そうでなければ「グループルビ」
+  const afterFirstPipe = content[firstPipe + 1] || '';
+  if (isKanji(afterFirstPipe)) {
+    // 熟語ルビ：パイプの個数で親文字群とルビ群を分割
+    const parts = content.split('｜');
+    const half = parts.length / 2;
+    if (Number.isInteger(half)) {
+      const res = [];
+      for (let k = 0; k < half; k++) {
+        res.push(makeRubyToken(parts[k], parts[k + half]));
+      }
+      return res;
+    }
+  }
+  // グループルビ
+  const rb = content.slice(0, firstPipe);
+  const rt = content.slice(firstPipe + 1).replace(/｜/g, '');
+  return [makeRubyToken(rb, rt)];
+}
+
+function makeRubyToken(rb, rt) {
+  const rbWidth = calcEmWidth(rb);
+  const rtWidth = rt.length * 0.5; // ルビは0.5em固定
+  const width = Math.max(rbWidth, ceilHalfEm(rtWidth));
+  return { type: 'ruby', rb, rt, rbWidth, width };
+}
+
+// 3. 第2工程：レイアウト計算（行分割・ページ分割）
+function buildLayout(rawText) {
+  const paragraphs = rawText.split(/\r?\n/);
+  const pages = [];
+  let currentLines = [];
+
+  const pushPage = () => {
+    if (currentLines.length > 0) {
+      pages.push({ lines: currentLines });
+      currentLines = [];
+    }
+  };
+
+  for (const para of paragraphs) {
+    // 見出し行（# 始まり）
+    if (para.startsWith('# ')) {
+      pushPage(); // 必ずページ先頭で改ページ
+      const headingText = para.slice(2);
+      const tokens = tokenizeParagraph(headingText);
+      // 見出しはフォント2倍・3行分占有（1行あたり最大 charsPerLine / 2 em）
+      const maxHeadingEm = CONFIG.charsPerLine / 2;
+      let lineTokens = [];
+      let curW = 0;
+      for (const t of tokens) {
+        if (curW + t.width > maxHeadingEm && lineTokens.length > 0) break; // 1行に収める簡易処理
+        lineTokens.push(t);
+        curW += t.width;
+      }
+      currentLines.push({ isHeading: true, tokens: lineTokens });
+      // 見出しは3行分の高さを消費する（残り2行分のダミー枠）
+      currentLines.push({ isHeadingPadding: true });
+      currentLines.push({ isHeadingPadding: true });
+      continue;
+    }
+
+    // 空行
+    if (para.trim() === '') {
+      if (currentLines.length >= CONFIG.linesPerPage) pushPage();
+      currentLines.push({ isHeading: false, tokens: [] });
+      continue;
+    }
+
+    // 通常段落
+    const tokens = tokenizeParagraph(para);
+    let lineTokens = [];
+    let curW = 0;
+
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (curW + t.width <= CONFIG.charsPerLine) {
+        lineTokens.push(t);
+        curW += t.width;
+      } else {
+        // 入りきらない場合：句読点ならぶら下がり許可
+        if (t.isPunct) {
+          lineTokens.push({ ...t, isHanging: true });
+          if (currentLines.length >= CONFIG.linesPerPage) pushPage();
+          currentLines.push({ isHeading: false, tokens: lineTokens });
+          lineTokens = [];
+          curW = 0;
+        } else {
+          // 追い出し（現在の行を確定し、tは次行の先頭へ）
+          if (currentLines.length >= CONFIG.linesPerPage) pushPage();
+          currentLines.push({ isHeading: false, tokens: lineTokens });
+          lineTokens = [t];
+          curW = t.width;
+        }
+      }
+    }
+    if (lineTokens.length > 0) {
+      if (currentLines.length >= CONFIG.linesPerPage) pushPage();
+      currentLines.push({ isHeading: false, tokens: lineTokens });
+    }
+  }
+  pushPage();
+  return pages.length > 0 ? pages : [{ lines: [] }];
+}
+
+// 4. 第3工程：Canvas描画
+function render() {
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const em = CONFIG.fontSize;
+  const lineStep = em * CONFIG.lineHeightRatio;
+  const blockSpan = CONFIG.charsPerLine * em;
+  const inlineSpan = CONFIG.linesPerPage * lineStep;
+
+  const width = state.isVertical ? inlineSpan + CONFIG.margin * 2 : blockSpan + CONFIG.margin * 2;
+  const height = state.isVertical ? blockSpan + CONFIG.margin * 2 : inlineSpan + CONFIG.margin * 2;
+
+  // 高DPI対応
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = width * dpr;
+  canvas.height = height * dpr;
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  ctx.scale(dpr, dpr);
+
+  // 背景クリア
+  ctx.fillStyle = '#fdfbf7';
+  ctx.fillRect(0, 0, width, height);
+
+  // グリッド補助線（基本版面枠と行送り確認用）
+  if (state.showGrid) {
+    ctx.strokeStyle = 'rgba(0, 150, 255, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(CONFIG.margin, CONFIG.margin, width - CONFIG.margin * 2, height - CONFIG.margin * 2);
+
+    ctx.strokeStyle = 'rgba(255, 0, 0, 0.12)';
+    for (let l = 0; l < CONFIG.linesPerPage; l++) {
+      if (state.isVertical) {
+        const x = width - CONFIG.margin - l * lineStep;
+        ctx.beginPath(); ctx.moveTo(x - em, CONFIG.margin); ctx.lineTo(x - em, height - CONFIG.margin); ctx.stroke();
+      } else {
+        const y = CONFIG.margin + l * lineStep;
+        ctx.beginPath(); ctx.moveTo(CONFIG.margin, y + em); ctx.lineTo(width - CONFIG.margin, y + em); ctx.stroke();
+      }
+    }
+  }
+
+  const page = state.pages[state.currentPage];
+  if (!page) return;
+
+  ctx.fillStyle = '#1a1a1a';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+
+  page.lines.forEach((line, lineIdx) => {
+    if (line.isHeadingPadding) return;
+
+    const scale = line.isHeading ? 2.0 : 1.0;
+    const curEm = em * scale;
+    // 見出しは3行分の中心に配置
+コードは注意してご使用ください。
+const lineOffset = line.isHeading ? (lineStep * 3) / 2 : lineStep / 2;
+const baseLinePos = lineIdx * lineStep + lineOffset;
+let cursorEm = 0;
+for (const token of line.tokens) {
+const tokenPxWidth = token.width * curEm;
+const centerOffset = cursorEm * curEm + tokenPxWidth / 2;
+const x = state.isVertical ? (width - CONFIG.margin - baseLinePos) : (CONFIG.margin + centerOffset);
+const y = state.isVertical ? (CONFIG.margin + centerOffset) : (CONFIG.margin + baseLinePos);
+if (token.type === 'text') {
+drawGlyph(ctx, token.text, x, y, curEm, state.isVertical);
+} else if (token.type === 'bouten') {
+drawGlyph(ctx, token.text, x, y, curEm, state.isVertical);
+ctx.font = ${curEm * 0.5}px ${state.fontFamily};
+const bx = state.isVertical ? x + curEm * 0.65 : x;
+const by = state.isVertical ? y : y - curEm * 0.65;
+ctx.fillText(state.isVertical ? '﹅' : '•', bx, by);
+} else if (token.type === 'tcy') {
+ctx.font = ${curEm * 0.9}px ${state.fontFamily};
+ctx.fillText(token.text, x, y);
+} else if (token.type === 'ruby') {
+// 親文字をトークン幅の中央に配置
+const rbStartOffset = (tokenPxWidth - token.rbWidth * curEm) / 2;
+let rbCursor = 0;
+for (const ch of token.rb) {
+const chW = (isHalfWidth(ch) ? 0.5 : 1.0) * curEm;
+const rx = state.isVertical ? x : (CONFIG.margin + cursorEm * curEm + rbStartOffset + rbCursor + chW / 2);
+const ry = state.isVertical ? (CONFIG.margin + cursorEm * curEm + rbStartOffset + rbCursor + chW / 2) : y;
+drawGlyph(ctx, ch, rx, ry, curEm, state.isVertical);
+rbCursor += chW;
+}
+// ルビ文字をトークン幅の中央に配置
+const rubyEm = curEm * 0.5;
+ctx.font = ${rubyEm}px ${state.fontFamily};
+const rtTotalPx = token.rt.length * rubyEm;
+const rtStart = (tokenPxWidth - rtTotalPx) / 2;
+for (let r = 0; r < token.rt.length; r++) {
+const rPos = rtStart + r * rubyEm + rubyEm / 2;
+const rtx = state.isVertical ? x + curEm * 0.75 : (CONFIG.margin + cursorEm * curEm + rPos);
+const rty = state.isVertical ? (CONFIG.margin + cursorEm * curEm + rPos) : y - curEm * 0.75;
+ctx.fillText(token.rt[r], rtx, rty);
+}
+}
+cursorEm += token.width;
+}
+});
+document.getElementById('pageInfo').textContent = ${state.currentPage + 1} / ${state.pages.length};
+}
+// 縦書き用の簡易グリフ回転・位置補正
+function drawGlyph(ctx, ch, x, y, em, isVertical) {
+ctx.font = ${em}px ${state.fontFamily};
+if (!isVertical) {
+ctx.fillText(ch, x, y);
+return;
+}
+// 縦書き時に回転が必要な記号（長音・括弧・波ダッシュなど）
+const rotateChars = 'ー－―〜～（）()「」『』【】〈〉《》〔〕［］｛｝…‥';
+if (rotateChars.includes(ch) || isHalfWidth(ch)) {
+ctx.save();
+ctx.translate(x, y);
+ctx.rotate(Math.PI / 2);
+ctx.fillText(ch, 0, 0);
+ctx.restore();
+} else if (ch === '、' || ch === '。') {
+// 縦書き句読点の位置補正（右上寄せ）
+ctx.fillText(ch, x + em * 0.5, y - em * 0.5);
+} else {
+ctx.fillText(ch, x, y);
+}
+}
+function update() {
+const raw = document.getElementById('sourceText').value;
+state.pages = buildLayout(raw);
+if (state.currentPage >= state.pages.length) state.currentPage = state.pages.length - 1;
+render();
+}
+document.getElementById('sourceText').addEventListener('input', update);
+document.getElementById('toggleDir').addEventListener('click', () => { state.isVertical = !state.isVertical; render(); });
+document.getElementById('fontFamily').addEventListener('change', (e) => { state.fontFamily = e.target.value; render(); });
+document.getElementById('showGrid').addEventListener('change', (e) => { state.showGrid = e.target.checked; render(); });
+document.getElementById('prevPage').addEventListener('click', () => { if (state.currentPage > 0) { state.currentPage--; render(); } });
+document.getElementById('nextPage').addEventListener('click', () => { if (state.currentPage < state.pages.length - 1) { state.currentPage++; render(); } });
+update();
+
