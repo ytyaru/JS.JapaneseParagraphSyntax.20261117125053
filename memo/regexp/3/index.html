@@ -15,7 +15,6 @@
 </style>
 </head>
 <body>
-
 <div id="controls">
   <div class="row">
     <button id="toggleDir">縦書き / 横書き 切替</button>
@@ -35,14 +34,11 @@
 句読点のぶら下がりテスト。行末に読点や句点が来た場合、基本版面の外側にぶら下がって描画されます、このように。半角英数字ABCや123が混在すると0.5em単位のズレが生じますが、残り0.5emの状態で全角句読点が来ると、インク部分だけが版面内に収まり、後ろの余白0.5emがはみ出します。
 連続ルビのテスト：«超ちょう»«超ちょう»«奉上候たてまつりあげそうろう»のように親文字より長いルビが連続しても、0.5em単位の補正幅によってルビ同士が重なりません。
 熟語ルビとモノルビのテスト：«山田やまだ»と«山田｜太郎やまだ｜たろう»、さらにグループルビの«YAMADA｜やまだ»です。熟語ルビは行末で泣き別れず、塊ごと次の行へ送られます。
-縦中横のテスト：第12話や2026年など、半角数字2桁が連続した箇所は縦書き時に自動的に1emの合字として横並びに描画されます。ただし3桁の123や1桁の5はそのままです。
+縦中横のテスト：第12話や2026年、1.75emなど、ちょうど2桁の整数だけが縦中横になり、3桁以上や小数点は塊ごと横倒しになります。
 # 第二章　改ページ見出し
 見出し行（# で始まる行）は必ず新しいページの先頭に配置され、3行分の高さと2倍のフォントサイズで描画されます。これによりページのグリッド周期を維持します。</textarea>
 </div>
-
-<div id="viewer">
-  <canvas id="canvas"></canvas>
-</div>
+<div id="viewer"><canvas id="canvas"></canvas></div>
 
 
 <script>
@@ -56,8 +52,7 @@ const calcEmWidth = (str) => [...str].reduce((w, ch) => w + (isHalfWidth(ch) ? 0
 const ceilHalfEm = (val) => Math.ceil(val * 2) / 2;
 
 function tokenizeParagraph(text) {
-  const tokens = [];
-  let i = 0;
+  const tokens = []; let i = 0;
   while (i < text.length) {
     if (text[i] === '«') {
       const end = text.indexOf('»', i + 1);
@@ -70,8 +65,12 @@ function tokenizeParagraph(text) {
         i = end + 2; continue;
       }
     }
-    if (/[0-9]/.test(text[i]) && /[0-9]/.test(text[i + 1] || '') && !/[0-9]/.test(text[i + 2] || '')) {
-      tokens.push({ type: 'tcy', text: text.slice(i, i + 2), width: 1.0 }); i += 2; continue;
+    const numMatch = text.slice(i).match(/^[0-9]+(\.[0-9]+)?/);
+    if (numMatch) {
+      const numStr = numMatch[0];
+      if (/^[0-9]{2}$/.test(numStr)) tokens.push({ type: 'tcy', text: numStr, width: 1.0 });
+      else for (const ch of numStr) tokens.push({ type: 'text', text: ch, width: 0.5, isPunct: false });
+      i += numStr.length; continue;
     }
     const ch = text[i];
     tokens.push({ type: 'text', text: ch, width: isHalfWidth(ch) ? 0.5 : 1.0, isPunct: isPunctuation(ch) });
@@ -85,10 +84,7 @@ function parseRubyTokens(content) {
   if (firstPipe === -1) {
     let splitIdx = 0;
     while (splitIdx < content.length && isKanji(content[splitIdx])) splitIdx++;
-    const rbAll = content.slice(0, splitIdx), rtAll = content.slice(splitIdx);
-    const res = [], perLen = Math.ceil(rtAll.length / Math.max(1, rbAll.length));
-    for (let k = 0; k < rbAll.length; k++) res.push(makeRubyToken(rbAll[k], rtAll.slice(k * perLen, (k + 1) * perLen)));
-    return res;
+    return [makeRubyToken(content.slice(0, splitIdx), content.slice(splitIdx))];
   }
   if (isKanji(content[firstPipe + 1] || '')) {
     const parts = content.split('｜'), half = parts.length / 2;
@@ -109,7 +105,6 @@ function makeRubyToken(rb, rt) {
 function buildLayout(rawText) {
   const pages = []; let currentLines = [];
   const pushPage = () => { if (currentLines.length > 0) { pages.push({ lines: currentLines }); currentLines = []; } };
-
   for (const para of rawText.split(/\r?\n/)) {
     if (para.startsWith('# ')) {
       pushPage();
@@ -119,12 +114,8 @@ function buildLayout(rawText) {
       currentLines.push({ isHeading: true, tokens: lineTokens }, { isHeadingPadding: true }, { isHeadingPadding: true });
       continue;
     }
-    if (para.trim() === '') {
-      if (currentLines.length >= CONFIG.linesPerPage) pushPage();
-      currentLines.push({ isHeading: false, tokens: [] }); continue;
-    }
-    const tokens = tokenizeParagraph(para);
-    let lineTokens = [], curW = 0;
+    if (para.trim() === '') { if (currentLines.length >= CONFIG.linesPerPage) pushPage(); currentLines.push({ isHeading: false, tokens: [] }); continue; }
+    const tokens = tokenizeParagraph(para); let lineTokens = [], curW = 0;
     for (const t of tokens) {
       if (curW + t.width <= CONFIG.charsPerLine) { lineTokens.push(t); curW += t.width; }
       else if (t.isPunct) {
@@ -136,21 +127,20 @@ function buildLayout(rawText) {
         currentLines.push({ isHeading: false, tokens: lineTokens }); lineTokens = [t]; curW = t.width;
       }
     }
-    if (lineTokens.length > 0) {
-      if (currentLines.length >= CONFIG.linesPerPage) pushPage();
-      currentLines.push({ isHeading: false, tokens: lineTokens });
-    }
+    if (lineTokens.length > 0) { if (currentLines.length >= CONFIG.linesPerPage) pushPage(); currentLines.push({ isHeading: false, tokens: lineTokens }); }
   }
   pushPage();
   return pages.length > 0 ? pages : [{ lines: [] }];
 }
 
+
 function render() {
   const canvas = document.getElementById('canvas'), ctx = canvas.getContext('2d');
   const em = CONFIG.fontSize, lineStep = em * CONFIG.lineHeightRatio;
   const blockSpan = CONFIG.charsPerLine * em, inlineSpan = CONFIG.linesPerPage * lineStep;
-  const width = state.isVertical ? inlineSpan + CONFIG.margin * 2 : blockSpan + CONFIG.margin * 2;
-  const height = state.isVertical ? blockSpan + CONFIG.margin * 2 : inlineSpan + CONFIG.margin * 2;
+  const rubyBuffer = em * 0.75;
+  const width = state.isVertical ? inlineSpan + rubyBuffer + CONFIG.margin * 2 : blockSpan + CONFIG.margin * 2;
+  const height = state.isVertical ? blockSpan + CONFIG.margin * 2 : inlineSpan + rubyBuffer + CONFIG.margin * 2;
   const dpr = window.devicePixelRatio || 1;
   canvas.width = width * dpr; canvas.height = height * dpr;
   canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
@@ -162,8 +152,8 @@ function render() {
     ctx.strokeRect(CONFIG.margin, CONFIG.margin, width - CONFIG.margin * 2, height - CONFIG.margin * 2);
     ctx.strokeStyle = 'rgba(255, 0, 0, 0.12)';
     for (let l = 0; l < CONFIG.linesPerPage; l++) {
-      if (state.isVertical) { const x = width - CONFIG.margin - l * lineStep; ctx.beginPath(); ctx.moveTo(x - em, CONFIG.margin); ctx.lineTo(x - em, height - CONFIG.margin); ctx.stroke(); }
-      else { const y = CONFIG.margin + l * lineStep; ctx.beginPath(); ctx.moveTo(CONFIG.margin, y + em); ctx.lineTo(width - CONFIG.margin, y + em); ctx.stroke(); }
+      if (state.isVertical) { const x = width - CONFIG.margin - rubyBuffer - l * lineStep; ctx.beginPath(); ctx.moveTo(x - em, CONFIG.margin); ctx.lineTo(x - em, height - CONFIG.margin); ctx.stroke(); }
+      else { const y = CONFIG.margin + rubyBuffer + l * lineStep; ctx.beginPath(); ctx.moveTo(CONFIG.margin, y + em); ctx.lineTo(width - CONFIG.margin, y + em); ctx.stroke(); }
     }
   }
 
@@ -174,7 +164,7 @@ function render() {
   page.lines.forEach((line, lineIdx) => {
     if (line.isHeadingPadding) return;
     const scale = line.isHeading ? 2.0 : 1.0, curEm = em * scale;
-    const baseLinePos = lineIdx * lineStep + (line.isHeading ? (lineStep * 3) / 2 : lineStep / 2);
+    const baseLinePos = rubyBuffer + lineIdx * lineStep + (line.isHeading ? (lineStep * 3) / 2 : em / 2);
     let cursorEm = 0;
 
     for (const token of line.tokens) {
@@ -186,7 +176,7 @@ function render() {
       else if (token.type === 'bouten') {
         drawGlyph(ctx, token.text, x, y, curEm, state.isVertical);
         ctx.font = `${curEm * 0.5}px ${state.fontFamily}`;
-        ctx.fillText(state.isVertical ? '﹅' : '•', state.isVertical ? x + curEm * 0.65 : x, state.isVertical ? y : y - curEm * 0.65);
+        ctx.fillText(state.isVertical ? '﹅' : '•', state.isVertical ? x + curEm * 0.75 : x, state.isVertical ? y : y - curEm * 0.75);
       } else if (token.type === 'tcy') { ctx.font = `${curEm * 0.9}px ${state.fontFamily}`; ctx.fillText(token.text, x, y); }
       else if (token.type === 'ruby') {
         const rbStartOffset = (tokenPxWidth - token.rbWidth * curEm) / 2;
@@ -237,3 +227,4 @@ update();
 </script>
 </body>
 </html>
+
