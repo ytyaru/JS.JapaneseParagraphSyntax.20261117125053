@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>等幅日本語組版プロトタイプ</title>
+<style>
+  body { font-family: sans-serif; background: #222; color: #eee; margin: 0; padding: 16px; display: flex; gap: 16px; height: 100vh; box-sizing: border-box; }
+  #controls { width: 360px; display: flex; flex-direction: column; gap: 10px; }
+  textarea { flex: 1; background: #111; color: #fff; border: 1px solid #555; padding: 8px; font-family: monospace; font-size: 13px; line-height: 1.5; resize: none; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button, select { padding: 6px 12px; background: #444; color: #fff; border: 1px solid #666; cursor: pointer; }
+  button:hover { background: #555; }
+  #viewer { flex: 1; background: #333; display: flex; justify-content: center; align-items: center; overflow: auto; position: relative; }
+  canvas { background: #fdfbf7; box-shadow: 0 4px 20px rgba(0,0,0,0.6); }
+</style>
+</head>
+<body>
+<div id="controls">
+  <div class="row">
+    <button id="toggleDir">縦書き / 横書き 切替</button>
+    <select id="fontFamily">
+      <option value="'BIZ UDMincho', 'BIZ UD明朝', serif">BIZ UD明朝</option>
+      <option value="'BIZ UDGothic', 'BIZ UDゴシック', sans-serif">BIZ UDゴシック</option>
+    </select>
+  </div>
+  <div class="row">
+    <button id="prevPage">◀ 前ページ</button>
+    <span id="pageInfo">1 / 1</span>
+    <button id="nextPage">次ページ ▶</button>
+    <label><input type="checkbox" id="showGrid" checked> グリッド補助線</label>
+  </div>
+  <textarea id="sourceText"># 第一章　組版の検証
+これは等幅フォント（BIZ UD）を前提とした日本語組版エンジンの検証用テキストです。行間は1.75emで固定されており、ルビや《《傍点》》がある行とない行でベースラインの周期が一切狂わないことを確認します。
+句読点のぶら下がりテスト。行末に読点や句点が来た場合、基本版面の外側にぶら下がって描画されます、このように。半角英数字ABCや123が混在すると0.5em単位のズレが生じますが、残り0.5emの状態で全角句読点が来ると、インク部分だけが版面内に収まり、後ろの余白0.5emがはみ出します。
+連続ルビのテスト：«超ちょう»«超ちょう»«奉上候たてまつりあげそうろう»のように親文字より長いルビが連続しても、0.5em単位の補正幅によってルビ同士が重なりません。
+熟語ルビとモノルビのテスト：«山田やまだ»と«山田｜太郎やまだ｜たろう»、さらにグループルビの«YAMADA｜やまだ»です。熟語ルビは行末で泣き別れず、塊ごと次の行へ送られます。
+縦中横のテスト：第12話や2026年、1.75emなど、ちょうど2桁の整数だけが縦中横になり、3桁以上や小数点は塊ごと横倒しになります。
+# 第二章　改ページ見出し
+見出し行（# で始まる行）は必ず新しいページの先頭に配置され、3行分の高さと2倍のフォントサイズで描画されます。これによりページのグリッド周期を維持します。</textarea>
+</div>
+<div id="viewer"><canvas id="canvas"></canvas></div>
+
+
+<script>
+const CONFIG = { fontSize: 20, lineHeightRatio: 1.75, charsPerLine: 20, linesPerPage: 16, margin: 40 };
+let state = { isVertical: true, fontFamily: "'BIZ UDMincho', 'BIZ UD明朝', serif", currentPage: 0, pages: [], showGrid: true };
+
+const isKanji = (ch) => /[\u4E00-\u9FFF\u3400-\u4DBF々〆ヵヶ]/.test(ch);
+const isPunctuation = (ch) => ch === '、' || ch === '。';
+const isHalfWidth = (ch) => /^[\x20-\x7E]$/.test(ch);
+const calcEmWidth = (str) => [...str].reduce((w, ch) => w + (isHalfWidth(ch) ? 0.5 : 1.0), 0);
+const ceilHalfEm = (val) => Math.ceil(val * 2) / 2;
+
+function tokenizeParagraph(text) {
+  const tokens = []; let i = 0;
+  while (i < text.length) {
+    if (text[i] === '«') {
+      const end = text.indexOf('»', i + 1);
+      if (end !== -1) { tokens.push(...parseRubyTokens(text.slice(i + 1, end))); i = end + 1; continue; }
+    }
+    if (text.startsWith('《《', i)) {
+      const end = text.indexOf('》》', i + 2);
+      if (end !== -1) {
+        for (const ch of text.slice(i + 2, end)) tokens.push({ type: 'bouten', text: ch, width: isHalfWidth(ch) ? 0.5 : 1.0 });
+        i = end + 2; continue;
+      }
+    }
+    const numMatch = text.slice(i).match(/^[0-9]+(\.[0-9]+)?/);
+    if (numMatch) {
+      const numStr = numMatch[0];
+      if (/^[0-9]{2}$/.test(numStr)) tokens.push({ type: 'tcy', text: numStr, width: 1.0 });
+      else for (const ch of numStr) tokens.push({ type: 'text', text: ch, width: 0.5, isPunct: false });
+      i += numStr.length; continue;
+    }
+    const ch = text[i];
+    tokens.push({ type: 'text', text: ch, width: isHalfWidth(ch) ? 0.5 : 1.0, isPunct: isPunctuation(ch) });
+    i++;
+  }
+  return tokens;
+}
+
+function parseRubyTokens(content) {
+  const firstPipe = content.indexOf('｜');
+  if (firstPipe === -1) {
+    let splitIdx = 0;
+    while (splitIdx < content.length && isKanji(content[splitIdx])) splitIdx++;
+    return [makeRubyToken(content.slice(0, splitIdx), content.slice(splitIdx))];
+  }
+  if (isKanji(content[firstPipe + 1] || '')) {
+    const parts = content.split('｜'), half = parts.length / 2;
+    if (Number.isInteger(half)) {
+      const res = [];
+      for (let k = 0; k < half; k++) res.push(makeRubyToken(parts[k], parts[k + half]));
+      return res;
+    }
+  }
+  return [makeRubyToken(content.slice(0, firstPipe), content.slice(firstPipe + 1).replace(/｜/g, ''))];
+}
+
+function makeRubyToken(rb, rt) {
+  const rbWidth = calcEmWidth(rb), rtWidth = rt.length * 0.5;
+  return { type: 'ruby', rb, rt, rbWidth, width: Math.max(rbWidth, ceilHalfEm(rtWidth)) };
+}
+
+function buildLayout(rawText) {
+  const pages = []; let currentLines = [];
+  const pushPage = () => { if (currentLines.length > 0) { pages.push({ lines: currentLines }); currentLines = []; } };
+  for (const para of rawText.split(/\r?\n/)) {
+    if (para.startsWith('# ')) {
+      pushPage();
+      const tokens = tokenizeParagraph(para.slice(2)), maxHeadingEm = CONFIG.charsPerLine / 2;
+      let lineTokens = [], curW = 0;
+      for (const t of tokens) { if (curW + t.width > maxHeadingEm && lineTokens.length > 0) break; lineTokens.push(t); curW += t.width; }
+      currentLines.push({ isHeading: true, tokens: lineTokens }, { isHeadingPadding: true }, { isHeadingPadding: true });
+      continue;
+    }
+    if (para.trim() === '') { if (currentLines.length >= CONFIG.linesPerPage) pushPage(); currentLines.push({ isHeading: false, tokens: [] }); continue; }
+    const tokens = tokenizeParagraph(para); let lineTokens = [], curW = 0;
+    for (const t of tokens) {
+      if (curW + t.width <= CONFIG.charsPerLine) { lineTokens.push(t); curW += t.width; }
+      else if (t.isPunct) {
+        lineTokens.push({ ...t, isHanging: true });
+        if (currentLines.length >= CONFIG.linesPerPage) pushPage();
+        currentLines.push({ isHeading: false, tokens: lineTokens }); lineTokens = []; curW = 0;
+      } else {
+        if (currentLines.length >= CONFIG.linesPerPage) pushPage();
+        currentLines.push({ isHeading: false, tokens: lineTokens }); lineTokens = [t]; curW = t.width;
+      }
+    }
+    if (lineTokens.length > 0) { if (currentLines.length >= CONFIG.linesPerPage) pushPage(); currentLines.push({ isHeading: false, tokens: lineTokens }); }
+  }
+  pushPage();
+  return pages.length > 0 ? pages : [{ lines: [] }];
+}
+
+
+function render() {
+  const canvas = document.getElementById('canvas'), ctx = canvas.getContext('2d');
+  const em = CONFIG.fontSize, lineStep = em * CONFIG.lineHeightRatio;
+  const blockSpan = CONFIG.charsPerLine * em, inlineSpan = CONFIG.linesPerPage * lineStep;
+  const rubyBuffer = em * 0.75;
+  const width = state.isVertical ? inlineSpan + rubyBuffer + CONFIG.margin * 2 : blockSpan + CONFIG.margin * 2;
+  const height = state.isVertical ? blockSpan + CONFIG.margin * 2 : inlineSpan + rubyBuffer + CONFIG.margin * 2;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = width * dpr; canvas.height = height * dpr;
+  canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
+  ctx.scale(dpr, dpr);
+
+  ctx.fillStyle = '#fdfbf7'; ctx.fillRect(0, 0, width, height);
+  if (state.showGrid) {
+    ctx.strokeStyle = 'rgba(0, 150, 255, 0.25)'; ctx.lineWidth = 1;
+    ctx.strokeRect(CONFIG.margin, CONFIG.margin, width - CONFIG.margin * 2, height - CONFIG.margin * 2);
+    ctx.strokeStyle = 'rgba(255, 0, 0, 0.12)';
+    for (let l = 0; l < CONFIG.linesPerPage; l++) {
+      if (state.isVertical) { const x = width - CONFIG.margin - rubyBuffer - l * lineStep; ctx.beginPath(); ctx.moveTo(x - em, CONFIG.margin); ctx.lineTo(x - em, height - CONFIG.margin); ctx.stroke(); }
+      else { const y = CONFIG.margin + rubyBuffer + l * lineStep; ctx.beginPath(); ctx.moveTo(CONFIG.margin, y + em); ctx.lineTo(width - CONFIG.margin, y + em); ctx.stroke(); }
+    }
+  }
+
+  const page = state.pages[state.currentPage];
+  if (!page) return;
+  ctx.fillStyle = '#1a1a1a'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+
+  page.lines.forEach((line, lineIdx) => {
+    if (line.isHeadingPadding) return;
+    const scale = line.isHeading ? 2.0 : 1.0, curEm = em * scale;
+    const baseLinePos = rubyBuffer + lineIdx * lineStep + (line.isHeading ? (lineStep * 3) / 2 : em / 2);
+    let cursorEm = 0;
+
+    for (const token of line.tokens) {
+      const tokenPxWidth = token.width * curEm, centerOffset = cursorEm * curEm + tokenPxWidth / 2;
+      const x = state.isVertical ? (width - CONFIG.margin - baseLinePos) : (CONFIG.margin + centerOffset);
+      const y = state.isVertical ? (CONFIG.margin + centerOffset) : (CONFIG.margin + baseLinePos);
+
+      if (token.type === 'text') drawGlyph(ctx, token.text, x, y, curEm, state.isVertical);
+      else if (token.type === 'bouten') {
+        drawGlyph(ctx, token.text, x, y, curEm, state.isVertical);
+        ctx.font = `${curEm * 0.5}px ${state.fontFamily}`;
+        ctx.fillText(state.isVertical ? '﹅' : '•', state.isVertical ? x + curEm * 0.75 : x, state.isVertical ? y : y - curEm * 0.75);
+      } else if (token.type === 'tcy') { ctx.font = `${curEm * 0.9}px ${state.fontFamily}`; ctx.fillText(token.text, x, y); }
+      else if (token.type === 'ruby') {
+        const rbStartOffset = (tokenPxWidth - token.rbWidth * curEm) / 2;
+        let rbCursor = 0;
+        for (const ch of token.rb) {
+          const chW = (isHalfWidth(ch) ? 0.5 : 1.0) * curEm;
+          const rx = state.isVertical ? x : (CONFIG.margin + cursorEm * curEm + rbStartOffset + rbCursor + chW / 2);
+          const ry = state.isVertical ? (CONFIG.margin + cursorEm * curEm + rbStartOffset + rbCursor + chW / 2) : y;
+          drawGlyph(ctx, ch, rx, ry, curEm, state.isVertical); rbCursor += chW;
+        }
+        const rubyEm = curEm * 0.5; ctx.font = `${rubyEm}px ${state.fontFamily}`;
+        const rtStart = (tokenPxWidth - token.rt.length * rubyEm) / 2;
+        for (let r = 0; r < token.rt.length; r++) {
+          const rPos = rtStart + r * rubyEm + rubyEm / 2;
+          const rtx = state.isVertical ? x + curEm * 0.75 : (CONFIG.margin + cursorEm * curEm + rPos);
+          const rty = state.isVertical ? (CONFIG.margin + cursorEm * curEm + rPos) : y - curEm * 0.75;
+          ctx.fillText(token.rt[r], rtx, rty);
+        }
+      }
+      cursorEm += token.width;
+    }
+  });
+  document.getElementById('pageInfo').textContent = `${state.currentPage + 1} / ${state.pages.length}`;
+}
+
+function drawGlyph(ctx, ch, x, y, em, isVertical) {
+  ctx.font = `${em}px ${state.fontFamily}`;
+  if (!isVertical) { ctx.fillText(ch, x, y); return; }
+  if ('ー－―〜～（）()「」『』【】〈〉《》〔〕｛｝…‥'.includes(ch) || isHalfWidth(ch)) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 2); ctx.fillText(ch, 0, 0); ctx.restore();
+  } else if (ch === '、' || ch === '。') ctx.fillText(ch, x + em * 0.5, y - em * 0.5);
+  else ctx.fillText(ch, x, y);
+}
+
+function update() {
+  state.pages = buildLayout(document.getElementById('sourceText').value);
+  if (state.currentPage >= state.pages.length) state.currentPage = state.pages.length - 1;
+  render();
+}
+
+document.getElementById('sourceText').addEventListener('input', update);
+document.getElementById('toggleDir').addEventListener('click', () => { state.isVertical = !state.isVertical; render(); });
+document.getElementById('fontFamily').addEventListener('change', (e) => { state.fontFamily = e.target.value; render(); });
+document.getElementById('showGrid').addEventListener('change', (e) => { state.showGrid = e.target.checked; render(); });
+document.getElementById('prevPage').addEventListener('click', () => { if (state.currentPage > 0) { state.currentPage--; render(); } });
+document.getElementById('nextPage').addEventListener('click', () => { if (state.currentPage < state.pages.length - 1) { state.currentPage++; render(); } });
+update();
+</script>
+</body>
+</html>
+
