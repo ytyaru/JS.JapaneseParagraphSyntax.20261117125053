@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>フォントファイル解析ツール</title>
+  <style>
+    body { font-family: sans-serif; max-width: 900px; margin: 20px auto; padding: 0 15px; }
+    #drop-zone {
+      border: 2px dashed #888; border-radius: 8px; padding: 30px; text-align: center;
+      background: #f9f9f9; cursor: pointer; margin-bottom: 15px;
+    }
+    #drop-zone.dragover { background: #e0f0ff; border-color: #007bff; }
+    .row { display: flex; gap: 8px; margin-bottom: 12px; align-items: center; }
+    input[type="url"] { flex: 1; padding: 6px; }
+    button { padding: 6px 16px; cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: 0.5; }
+    textarea { width: 100%; height: 380px; font-family: monospace; white-space: pre; }
+    #status { color: #d9534f; font-weight: bold; min-height: 1.5em; margin-bottom: 8px; }
+    #meta-info {
+      background: #f4f6f8; border: 1px solid #ddd; padding: 10px 14px;
+      border-radius: 6px; margin-bottom: 12px; font-size: 13px; display: none;
+    }
+    #meta-info pre { margin: 4px 0 0; font-family: monospace; white-space: pre-wrap; }
+  </style>
+  <!-- ↓ ここに wawoff2 (decompress_binding.js) のパスを入れてください -->
+  <script src="wawoff2.2.0.1.decompress_binding.min.js"></script>
+  <!-- ↓ ここに opentype.min.js のパスを入れてください -->
+  <script src="opentype.2.0.2.min.js"></script>
+</head>
+<body>
+  <h2>フォントファイル解析ツール</h2>
+  <div id="drop-zone">ここにフォントファイル (TTF, OTF, WOFF, WOFF2) をドラッグ＆ドロップ</div>
+  <div class="row">
+    <input type="file" id="file-input" accept=".ttf,.otf,.woff,.woff2">
+  </div>
+  <div class="row">
+    <input type="url" id="url-input" placeholder="フォントファイルのURL (CORS許可が必要)">
+    <button id="url-btn">URLから読込</button>
+  </div>
+  <div class="row">
+    <button id="download-btn" disabled>TSVファイルをダウンロード</button>
+  </div>
+  <div id="status"></div>
+  <div id="meta-info"><strong>取得できたプロパティ一覧:</strong><pre id="meta-detail"></pre></div>
+  <textarea id="output" readonly placeholder="解析結果のTSVがここに出力されます..."></textarea>
+
+  <script>
+    const dropZone = document.getElementById('drop-zone');
+    const fileInput = document.getElementById('file-input');
+    const urlInput = document.getElementById('url-input');
+    const urlBtn = document.getElementById('url-btn');
+    const downloadBtn = document.getElementById('download-btn');
+    const output = document.getElementById('output');
+    const status = document.getElementById('status');
+    const metaInfo = document.getElementById('meta-info');
+    const metaDetail = document.getElementById('meta-detail');
+
+    let currentBaseName = 'font-analysis';
+
+    dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('dragover'); });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+    dropZone.addEventListener('drop', e => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+      if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+    });
+
+    fileInput.addEventListener('change', e => {
+      if (e.target.files[0]) handleFile(e.target.files[0]);
+    });
+
+    urlBtn.addEventListener('click', async () => {
+      const url = urlInput.value.trim();
+      if (!url) return;
+      status.textContent = 'URLからダウンロード中...';
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const buf = await res.arrayBuffer();
+        const name = url.split('/').pop().split('?')[0] || 'remote-font';
+        await parseFont(buf, name);
+      } catch (err) {
+        status.textContent = '読込失敗: ' + err.message;
+      }
+    });
+
+    downloadBtn.addEventListener('click', () => {
+      if (!output.value) return;
+      const blob = new Blob([output.value], { type: 'text/tab-separated-values;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${currentBaseName}.tsv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    async function handleFile(file) {
+      status.textContent = '読み込み中...';
+      try {
+        await parseFont(await file.arrayBuffer(), file.name);
+      } catch (err) {
+        status.textContent = 'エラー: ' + err.message;
+      }
+    }
+
+    function pickName(obj) {
+      if (!obj) return null;
+      return obj.ja || obj.en || Object.values(obj)[0] || null;
+    }
+
+    async function parseFont(arrayBuffer, fileName) {
+      if (typeof opentype === 'undefined') {
+        status.textContent = 'エラー: opentype.js が読み込まれていません。';
+        return;
+      }
+      status.textContent = '解析中...';
+      output.value = '';
+      downloadBtn.disabled = true;
+      metaInfo.style.display = 'none';
+
+      try {
+        let buf = arrayBuffer;
+        const sig = String.fromCharCode(...new Uint8Array(arrayBuffer.slice(0, 4)));
+        if (sig === 'wOF2') {
+          if (!window.Module || !window.Module.decompress) {
+            throw new Error('wawoff2 が未読み込み、または初期化中です。');
+          }
+          buf = window.Module.decompress(new Uint8Array(arrayBuffer)).buffer;
+        }
+
+        const font = opentype.parse(buf);
+        currentBaseName = fileName.replace(/\.[^/.]+$/, '') || 'font-analysis';
+
+        // 各種名前の抽出
+        const names = {
+          preferredFamily: pickName(font.names.preferredFamily || font.names.typoFamilyName),
+          fontFamily: pickName(font.names.fontFamily),
+          preferredSubfamily: pickName(font.names.preferredSubfamily || font.names.typoSubfamilyName),
+          fontSubfamily: pickName(font.names.fontSubfamily),
+          fullName: pickName(font.names.fullName),
+          postScriptName: pickName(font.names.postScriptName),
+          fileName: fileName
+        };
+
+        // 各種幅情報の抽出
+        const widths = {
+          unitsPerEm: font.unitsPerEm,
+          xAvgCharWidth: font.tables.os2?.xAvgCharWidth ?? 'なし',
+          advanceWidthMax: font.tables.hhea?.advanceWidthMax ?? 'なし',
+          usWidthClass: font.tables.os2?.usWidthClass ?? 'なし',
+          isFixedPitch: font.tables.post?.isFixedPitch ?? 'なし'
+        };
+
+        // 画面に参考プロパティ一覧を表示
+        metaDetail.textContent =
+          `[フォント名]\n` +
+          `  preferredFamily (CSS推奨): ${names.preferredFamily ?? 'なし'}\n` +
+          `  fontFamily: ${names.fontFamily ?? 'なし'}\n` +
+          `  fullName: ${names.fullName ?? 'なし'}\n` +
+          `  postScriptName: ${names.postScriptName ?? 'なし'}\n` +
+          `  fileName: ${names.fileName}\n` +
+          `[フォント幅]\n` +
+          `  unitsPerEm (1em基準): ${widths.unitsPerEm}\n` +
+          `  xAvgCharWidth (平均幅): ${widths.xAvgCharWidth}\n` +
+          `  advanceWidthMax (最大幅): ${widths.advanceWidthMax}\n` +
+          `  usWidthClass (字幅クラス 1-9): ${widths.usWidthClass}\n` +
+          `  isFixedPitch (0=可変, 1=等幅): ${widths.isFixedPitch}`;
+        metaInfo.style.display = 'block';
+
+        // TSVの1行目に出力する値（暫定: CSSのfont-family相当 と unitsPerEm）
+        const fontName = names.preferredFamily || names.fontFamily || names.fullName || fileName;
+        const fontWidth = widths.unitsPerEm;
+
+        const vertSet = getVerticalGids(font);
+        const charMap = new Map();
+
+        for (let i = 0; i < font.glyphs.length; i++) {
+          const g = font.glyphs.get(i);
+          if (!g.unicodes || !g.unicodes.length) continue;
+          const hasVert = vertSet.has(g.index) ? '有' : '無';
+          const adv = g.advanceWidth ?? 0;
+          for (const u of g.unicodes) {
+            if (u >= 0x20) charMap.set(u, { char: String.fromCodePoint(u), adv, hasVert });
+          }
+        }
+
+        // 1行目: # フォント名 フォント幅
+        const lines = [`# ${fontName} ${fontWidth}`];
+        const sorted = Array.from(charMap.keys()).sort((a, b) => a - b);
+        for (const u of sorted) {
+          const d = charMap.get(u);
+          lines.push(`${d.char}\t${d.adv}\t${d.hasVert}`);
+        }
+
+        output.value = lines.join('\n');
+        downloadBtn.disabled = false;
+        status.textContent = `完了: ${sorted.length} 文字`;
+      } catch (err) {
+        status.textContent = '解析エラー: ' + err.message;
+      }
+    }
+
+    function getVerticalGids(font) {
+      const set = new Set();
+      const gsub = font.tables.gsub;
+      if (!gsub || !gsub.features || !gsub.lookups) return set;
+
+      const lookupIdx = new Set();
+      for (const f of gsub.features) {
+        if (f.tag === 'vert' || f.tag === 'vrt2') {
+          f.feature.lookupListIndexes.forEach(i => lookupIdx.add(i));
+        }
+      }
+
+      for (const idx of lookupIdx) {
+        const lk = gsub.lookups[idx];
+        if (!lk || lk.lookupType !== 1) continue;
+        for (const sub of lk.subtables) {
+          const cov = sub.coverage;
+          if (!cov) continue;
+          if (cov.format === 1 && cov.glyphs) cov.glyphs.forEach(id => set.add(id));
+          if (cov.format === 2 && cov.ranges) {
+            cov.ranges.forEach(r => { for (let id = r.start; id <= r.end; id++) set.add(id); });
+          }
+        }
+      }
+      return set;
+    }
+  </script>
+</body>
+</html>
+
