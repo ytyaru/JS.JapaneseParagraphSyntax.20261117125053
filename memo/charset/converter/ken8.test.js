@@ -41,8 +41,8 @@ describe('Ken8', () => {
             });
             describe(`記号(75増減で全角↔半角。但し'〜'に対応する字は無いし類似でない字形も含む)`, () => {
                 test(`'〜'→'z'（ズレる）`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('〜') + 75)).toBe('z'));
-                test(`'ー'→'/'（字形が似てない当て字）`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('ー') + 75)).toBe('/'));
-                test(`'・'→'+'（対応字でない）`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('・') + 75)).toBe('+'));
+                test(`'ー'→'/'`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('ー') + 75)).toBe('/'));
+                test(`'・'→'+'`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('・') + 75)).toBe('+'));
                 test(`'、'→','`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('、') + 75)).toBe(','));
                 test(`'。'→'.'`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('。') + 75)).toBe('.'));
                 test(`'？'→'?'`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('？') + 75)).toBe('?'));
@@ -55,21 +55,24 @@ describe('Ken8', () => {
                 test(`）→)`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('）') + 75)).toBe(`)`));
                 test(`空白'　'→' '`,()=>expect(k.getCharOfIdx(k.getIdxOfChar('　') + 75)).toBe(` `));
             });
-
-
         });
     });
     describe('iterKen8', () => {
-
     });
     describe('iterUtf8', () => {
 
     });
     describe('toKen8', () => {
-
+        const utf8 = `おじいさんは やまへ しばかりに いきました。`; // 23
+        test(`len utf8`, ()=>expect(utf8.length).toBe(23))
+        const ken8 = k.toKen8(utf8);
+        test(`len`, ()=>expect(ken8.length).toBe(23))
+//        console.log(ken8);
     });
     describe('toUtf8', () => {
-
+        const ken8 = new Uint8Array([ 9, 23, 3, 20, 80, 46, 254, 67, 61, 55, 254, 22, 47, 10, 73, 42, 254, 3, 12, 61, 22, 30, 170 ]);
+        const utf8 = k.toUtf8(ken8);
+        test(`utf8`, ()=>expect(utf8).toBe(`おじいさんは やまへ しばかりに いきました。`));
     });
 
 
