@@ -1,4 +1,4 @@
-class Tsv {// 先頭行の冒頭が#ならヘッダ行（列名）。#が無いなら全データ行。
+export class Tsv {// 先頭行の冒頭が#ならヘッダ行（列名）。#が無いなら全データ行。
     static #D = '\t';
     static #DEF_OPT= Object.freeze({hasHeader:true, isWindows:/Windows/i.test(navigator.userAgent)});
     #o; #d;
